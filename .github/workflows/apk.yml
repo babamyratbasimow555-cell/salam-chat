@@ -1,0 +1,171 @@
+name: APK yap
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/apk.yml']
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+      - name: Projeyi olustur
+        run: |
+          mkdir -p app/src/main/java/com/helix/salamchat
+          cat > settings.gradle <<'EOF'
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositories { google(); mavenCentral() } }
+          include ':app'
+          EOF
+          cat > app/build.gradle <<'EOF'
+          plugins { id 'com.android.application' version '8.5.2' }
+          android {
+              namespace 'com.helix.salamchat'
+              compileSdk 34
+              defaultConfig {
+                  applicationId 'com.helix.salamchat'
+                  minSdk 24
+                  targetSdk 34
+                  versionCode 1
+                  versionName '1.0'
+              }
+          }
+          EOF
+          cat > app/src/main/AndroidManifest.xml <<'EOF'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+            <uses-permission android:name="android.permission.INTERNET"/>
+            <uses-permission android:name="android.permission.CAMERA"/>
+            <uses-permission android:name="android.permission.RECORD_AUDIO"/>
+            <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS"/>
+            <uses-feature android:name="android.hardware.camera" android:required="false"/>
+            <application android:label="Salam Chat" android:theme="@android:style/Theme.Material.NoActionBar" android:allowBackup="false">
+              <activity android:name=".MainActivity" android:exported="true"
+                  android:windowSoftInputMode="adjustResize"
+                  android:configChanges="orientation|screenSize|keyboardHidden">
+                <intent-filter>
+                  <action android:name="android.intent.action.MAIN"/>
+                  <category android:name="android.intent.category.LAUNCHER"/>
+                </intent-filter>
+              </activity>
+            </application>
+          </manifest>
+          EOF
+          cat > app/src/main/java/com/helix/salamchat/MainActivity.java <<'EOF'
+          package com.helix.salamchat;
+
+          import android.Manifest;
+          import android.app.Activity;
+          import android.app.AlertDialog;
+          import android.content.Intent;
+          import android.content.SharedPreferences;
+          import android.net.Uri;
+          import android.os.Bundle;
+          import android.webkit.*;
+          import android.widget.EditText;
+
+          public class MainActivity extends Activity {
+              private WebView web;
+              private ValueCallback<Uri[]> files;
+              private SharedPreferences prefs;
+              private boolean asking;
+
+              @Override
+              protected void onCreate(Bundle state) {
+                  super.onCreate(state);
+                  prefs = getSharedPreferences("salam", MODE_PRIVATE);
+                  web = new WebView(this);
+                  web.setFitsSystemWindows(true);
+                  setContentView(web);
+                  WebSettings s = web.getSettings();
+                  s.setJavaScriptEnabled(true);
+                  s.setDomStorageEnabled(true);
+                  s.setMediaPlaybackRequiresUserGesture(false);
+                  s.setAllowFileAccess(false);
+                  web.setWebViewClient(new WebViewClient() {
+                      @Override
+                      public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest r) {
+                          Uri u = r.getUrl();
+                          if ("https".equals(u.getScheme()) && host().equals(u.getHost())) return false;
+                          try { startActivity(new Intent(Intent.ACTION_VIEW, u)); } catch (Exception e) { }
+                          return true;
+                      }
+                      @Override
+                      public void onReceivedError(WebView v, WebResourceRequest r, WebResourceError e) {
+                          if (r.isForMainFrame()) askAddress();
+                      }
+                  });
+                  web.setWebChromeClient(new WebChromeClient() {
+                      @Override
+                      public void onPermissionRequest(PermissionRequest r) {
+                          if (host().equals(r.getOrigin().getHost())) r.grant(r.getResources());
+                          else r.deny();
+                      }
+                      @Override
+                      public boolean onShowFileChooser(WebView v, ValueCallback<Uri[]> cb, FileChooserParams p) {
+                          if (files != null) files.onReceiveValue(null);
+                          files = cb;
+                          try { startActivityForResult(p.createIntent(), 1); }
+                          catch (Exception e) { files = null; return false; }
+                          return true;
+                      }
+                  });
+                  requestPermissions(new String[]{Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO}, 2);
+                  String url = prefs.getString("url", "");
+                  if (url.isEmpty()) askAddress(); else web.loadUrl(url);
+              }
+
+              private String host() {
+                  String h = Uri.parse(prefs.getString("url", "")).getHost();
+                  return h == null ? "" : h;
+              }
+
+              private void askAddress() {
+                  if (asking) return;
+                  asking = true;
+                  final EditText input = new EditText(this);
+                  input.setSingleLine(true);
+                  input.setText(prefs.getString("url", "https://"));
+                  new AlertDialog.Builder(this)
+                      .setTitle("Site adresi")
+                      .setView(input)
+                      .setCancelable(false)
+                      .setPositiveButton("Aç", (d, w) -> {
+                          asking = false;
+                          String url = input.getText().toString().trim();
+                          if (!url.startsWith("https://") || Uri.parse(url).getHost() == null) { askAddress(); return; }
+                          prefs.edit().putString("url", url).apply();
+                          web.loadUrl(url);
+                      })
+                      .show();
+              }
+
+              @Override
+              protected void onActivityResult(int code, int result, Intent data) {
+                  if (code == 1 && files != null) {
+                      files.onReceiveValue(WebChromeClient.FileChooserParams.parseResult(result, data));
+                      files = null;
+                  }
+              }
+
+              @Override
+              public void onBackPressed() {
+                  if (web.canGoBack()) web.goBack(); else super.onBackPressed();
+              }
+          }
+          EOF
+      - name: APK derle
+        run: |
+          gradle assembleDebug --no-daemon
+          cp app/build/outputs/apk/debug/app-debug.apk SalamChat.apk
+      - name: Yayinla
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "v1.0.$GITHUB_RUN_NUMBER" SalamChat.apk --repo "$GITHUB_REPOSITORY" --title "Salam Chat" --notes "APK" --latest
